@@ -23,6 +23,10 @@ export function createAssessment() {
   })
 }
 
+export function restartAssessment(assessmentId) {
+  return request.post(`/assessments/${assessmentId}/restart/`)
+}
+
 /**
  * 获取评估详情
  * @param {number} assessmentId - 评估ID

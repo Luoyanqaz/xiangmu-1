@@ -143,8 +143,14 @@
           />
           
           <p class="module-description">
-            为全面评估本校师生数据素养等的发展水平，请将下方问卷链接转发给校内广大师生填写。问卷有效期为120小时(5个工作日)，自链接生成起计时，到期将自动停止数据收集。
+            为全面评估本校师生数据素养等的发展水平，请将下方问卷链接转发给校内广大师生填写。问卷有效期为120小时，自链接生成起计时，到期将自动停止数据收集。
+            <span v-if="requireValidSurveys">教师和学生各至少有 1 份有效答卷，才能提交本轮评估。</span>
           </p> 
+
+          <el-alert v-if="expiredSampleRoles.length" type="warning" :closable="false" show-icon>
+            <template #title>{{ expiredSampleRoles.map(role => role === 'teacher' ? '教师' : '学生').join('、') }}问卷已到期，有效答卷为 0 份。</template>
+            <el-button type="warning" plain :loading="restarting" @click="handleRestart">结束本轮并重新发起</el-button>
+          </el-alert>
 
           <!-- 教师问卷 -->
 
@@ -426,7 +432,7 @@ import {
   Link,
   DocumentCopy
 } from '@element-plus/icons-vue'
-import { getAssessments, createAssessment, generateReport } from '@/api/assessment'
+import { getAssessment, getAssessments, createAssessment, generateReport, restartAssessment } from '@/api/assessment'
 import { getAssessmentSurveys, createSurveyInstance } from '@/api/survey'
 import SubmissionSuccess from '@/components/SubmissionSuccess.vue'
 import AssessmentProgress from '@/components/AssessmentProgress.vue'
@@ -439,6 +445,9 @@ const schoolName = ref('')
 const activeModule = ref('literacy')
 const currentAssessmentId = ref(null)
 const checksSurveyQuality = ref(false)
+const requireValidSurveys = ref(false)
+const expiredSampleRoles = ref([])
+const restarting = ref(false)
 const loading = ref(true)
 const assessmentStatus = ref('draft')
 const assessmentTimes = ref({})
@@ -790,18 +799,16 @@ const calcInstitutionDone = (data) => {
   return true;
 };
 
-// ====== 数据素养 collected_count>0 才算完成 ======
 const calcLiteracyDone = () => {
-  // 逻辑：只要实例对象不为空，说明已经点击过“生成链接”按钮
-  const teacherExists = !!teacherInstance.value
-  const studentExists = !!studentInstance.value
-
-  // 模块是否完成：三份问卷的链接都已生成
-  return teacherExists && studentExists 
+  if (requireValidSurveys.value) {
+    return teacherInstance.value?.valid_count > 0 && studentInstance.value?.valid_count > 0
+  }
+  return !!teacherInstance.value && !!studentInstance.value
 }
 
 // ====== 统一刷新各模块完成状态 ======
 const refreshModuleDone = async () => {
+  const roundId = currentAssessmentId.value
   // 1 literacy
   moduleDone.literacy = calcLiteracyDone()
 
@@ -813,6 +820,7 @@ const refreshModuleDone = async () => {
     fetchModuleData('technology')
   ])
 
+  if (roundId !== currentAssessmentId.value) return
   moduleDone.institution = calcInstitutionDone(institution)
   moduleDone.behavior = calcBehaviorDone(behavior)
   moduleDone.asset = calcAssetDone(asset)
@@ -841,6 +849,7 @@ const studentInstance = ref(null)
 // 创建状态
 const creating = ref(false)
 let pollTimer = null
+let surveyTimer = null
 
 // 报告生成状态
 const generatingReport = ref(false)
@@ -970,6 +979,11 @@ watch(studentShareUrl, async (url) => {
 
 
 onMounted(async () => {
+  surveyTimer = setInterval(() => {
+    if (!document.hidden && activeModule.value === 'literacy' && assessmentStatus.value === 'draft') {
+      loadSurveys(true)
+    }
+  }, 15000)
   const storedUser = localStorage.getItem('user')
   if (storedUser) {
     const userInfo = JSON.parse(storedUser)
@@ -993,6 +1007,7 @@ onMounted(async () => {
 })
 
 onBeforeUnmount(() => {
+  clearInterval(surveyTimer)
   stopPolling() // 离开页面务必销毁定时器
 })
 
@@ -1008,6 +1023,7 @@ const loadOrCreateAssessment = async () => {
     if (targetAssessment) {
       currentAssessmentId.value = targetAssessment.id
       checksSurveyQuality.value = targetAssessment.check_survey_quality
+      requireValidSurveys.value = targetAssessment.require_valid_surveys
       assessmentStatus.value = targetAssessment.status
       assessmentTimes.value = {
         collecting: targetAssessment.created_at,
@@ -1021,6 +1037,7 @@ const loadOrCreateAssessment = async () => {
       const newAssessment = await createAssessment()
       currentAssessmentId.value = newAssessment.id
       checksSurveyQuality.value = newAssessment.check_survey_quality
+      requireValidSurveys.value = newAssessment.require_valid_surveys
       assessmentStatus.value = 'draft'
       assessmentTimes.value = {
         collecting: newAssessment.created_at
@@ -1034,6 +1051,7 @@ const loadOrCreateAssessment = async () => {
         const newAssessment = await createAssessment()
         currentAssessmentId.value = newAssessment.id
         checksSurveyQuality.value = newAssessment.check_survey_quality
+        requireValidSurveys.value = newAssessment.require_valid_surveys
         assessmentStatus.value = 'draft'
         assessmentTimes.value = {
           collecting: newAssessment.created_at
@@ -1086,25 +1104,60 @@ const getModuleTitle = (module) => {
 }
 
 // 加载问卷实例
-const loadSurveys = async () => {
+const loadSurveys = async (onlySurveys = false) => {
   if (!currentAssessmentId.value) return
 
   try {
-    const data = await getAssessmentSurveys(currentAssessmentId.value)
+    const roundId = currentAssessmentId.value
+    const data = await getAssessmentSurveys(roundId, { with_restart_status: 1 })
+    if (roundId !== currentAssessmentId.value) return
+    expiredSampleRoles.value = data.expired_sample_roles
 
     teacherInstance.value = null
     studentInstance.value = null
 
-    data.forEach(instance => {
+    data.instances.forEach(instance => {
       if (instance.template_info.survey_type === 'teacher') {
         teacherInstance.value = instance
       } else if (instance.template_info.survey_type === 'student') {
         studentInstance.value = instance
       }
     })
-    await refreshModuleDone()
+    if (onlySurveys) moduleDone.literacy = calcLiteracyDone()
+    else await refreshModuleDone()
   } catch (error) {
     console.error('加载问卷实例失败:', error)
+  }
+}
+
+const handleRestart = async () => {
+  if (restarting.value) return
+  restarting.value = true
+  try {
+    await ElMessageBox.confirm(
+      '本轮将记为“到期未完成”，已填内容和问卷回收数将保存在原轮次。新一轮须重新填写评估，并向教师和学生分发新链接，两类答卷均从 0 份开始收集。',
+      '结束本轮并重新发起',
+      { confirmButtonText: '确认结束并重开', cancelButtonText: '保留本轮', type: 'warning' }
+    )
+    const fresh = await restartAssessment(currentAssessmentId.value)
+    currentAssessmentId.value = fresh.id
+    assessmentStatus.value = fresh.status
+    checksSurveyQuality.value = fresh.check_survey_quality
+    requireValidSurveys.value = fresh.require_valid_surveys
+    assessmentTimes.value = { collecting: fresh.created_at }
+    expiredSampleRoles.value = []
+    teacherInstance.value = null
+    studentInstance.value = null
+    Object.assign(moduleDone, fresh.module_status)
+    await loadSurveys()
+    ElMessage.success('新一轮已开启，请分发新的教师和学生问卷链接。')
+  } catch (error) {
+    if (error === 'cancel' || error === 'close') return
+    ElMessage.error(error.response?.data?.error || '请刷新页面确认当前轮次。')
+    await loadOrCreateAssessment()
+    await loadSurveys()
+  } finally {
+    restarting.value = false
   }
 }
 
@@ -1201,6 +1254,22 @@ const handleSubmitAssessment = async () => {
     return
   }
 
+  let counts
+  if (checksSurveyQuality.value) {
+    try {
+      const latest = await getAssessment(currentAssessmentId.value)
+      counts = latest.survey_collection
+      if (latest.survey_submission_message) {
+        await loadSurveys(true)
+        ElMessage.warning(latest.survey_submission_message)
+        return
+      }
+    } catch {
+      ElMessage.error('无法获取问卷回收情况，请稍后重试')
+      return
+    }
+  }
+
   // --- 第二步：模块填写完整度校验（侧边栏绿勾） ---
   if (!isAllModulesDone.value) {
     const incomplete = getIncompleteModules();
@@ -1261,10 +1330,8 @@ const handleSubmitAssessment = async () => {
   // --- 第四步：提交确认 ---
   try {
     let message = '确认提交评估？提交后将无法修改已填写的内容，系统将启动大模型进行智能分析。'
-    if (checksSurveyQuality.value) {
-      const instances = await getAssessmentSurveys(currentAssessmentId.value)
-      const valid = role => instances.find(item => item.template_info.survey_type === role)?.valid_count || 0
-      const teacher = valid('teacher'), student = valid('student')
+    if (counts) {
+      const teacher = counts.teacher.valid, student = counts.student.valid
       const reason = !teacher || !student ? '缺少有效答卷的群体，其问卷指标记 0 分，其他指标按实得分计入总分。' : ''
       message = `目前教师有效 ${teacher} 份，学生有效 ${student} 份。${reason}提交后将停止收集并固定本轮统计，确认提交？`
     }

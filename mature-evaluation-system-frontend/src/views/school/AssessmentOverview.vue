@@ -81,13 +81,13 @@
             <el-table-column label="评估报告" min-width="300">
               <template #default="scope">
                 <span class="report-link">
-                  {{ formatYearMonth(scope.row.completed_at || scope.row.created_at) }}{{ scope.row.school_name }}数据文化成熟度评估报告
+                  {{ formatYearMonth(scope.row.completed_at || scope.row.created_at) }}{{ scope.row.school_name }}数据文化成熟度评估{{ scope.row.status === 'expired' ? '记录' : '报告' }}
                 </span>
               </template>
             </el-table-column>
             <el-table-column prop="school_name" label="学校名称" min-width="150" />
             <el-table-column label="问卷回收情况" min-width="240">
-              <template #default="{ row }"><SurveyCollection :counts="row.survey_collection" /></template>
+              <template #default="{ row }"><SurveyCollection :counts="row.survey_collection" :scored="row.status === 'completed'" /></template>
             </el-table-column>
             <el-table-column label="评估时间" width="200">
               <template #default="scope">
@@ -98,7 +98,7 @@
             <el-table-column label="评估状态" width="120">
               <template #default="scope">
                 <el-tag :type="scope.row.status === 'completed' ? 'success' : 'info'" effect="light">
-                  {{ scope.row.status === 'completed' ? '已完成' : '处理中' }}
+                  {{ scope.row.status_display }}
                 </el-tag>
               </template>
             </el-table-column>

@@ -90,6 +90,7 @@
         <el-option label="草稿" value="draft" />
         <el-option label="采集中" value="collecting" />
         <el-option label="已完成" value="completed" />
+        <el-option label="到期未完成" value="expired" />
       </el-select>
     </el-form-item>
 
@@ -484,7 +485,8 @@ const handleReset = () => {
 const getStatusLabel = (s) => ({
   draft: '草稿',
   collecting: '采集中',
-  completed: '已完成'
+  completed: '已完成',
+  expired: '到期未完成'
 }[s] || s)
 
 const viewReport = (id) => {

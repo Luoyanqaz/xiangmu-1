@@ -76,6 +76,7 @@
         <el-option label="数据收集中" value="collecting" />
         <el-option label="分析中" value="analyzing" />
         <el-option label="已完成" value="completed" />
+        <el-option label="到期未完成" value="expired" />
       </el-select>
     </el-form-item>
 
@@ -392,7 +393,7 @@ const viewReport = (id) => {
 
 /** ======= label utils ======= */
 function statusLabel(s) {
-  const m = { draft: "草稿", collecting: "数据收集中", analyzing: "分析中", completed: "已完成" };
+  const m = { draft: "草稿", collecting: "数据收集中", analyzing: "分析中", completed: "已完成", expired: "到期未完成" };
   return m[s] || "-";
 }
 

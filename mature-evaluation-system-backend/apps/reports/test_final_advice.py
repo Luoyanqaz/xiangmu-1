@@ -49,6 +49,33 @@ class FinalAdviceTests(SimpleTestCase):
                 self.assertEqual((mode, sources['E11'], sources['E12']), ('mixed', 'ai', 'fallback'))
                 self.assertIn('由设备组核查教学终端的配置', result['technology'])
 
+    @override_settings(REPORT_ADVICE_VERSION='20261129')
+    def test_nov29_shared_verbs_in_school_and_regional_advice(self):
+        self.data['observation_scores'].update(A11=2, A12=2, A13=2)
+        regional = {'summary': {'avg_score': 3}, 'dimension_statistics': [
+            {'key': 'literacy', 'average': 3, 'secondary_indicators': [
+                {'key': 'A1', 'average': 2, 'observation_indicators': [
+                    {'key': code, 'average': 2} for code in ('A11', 'A12', 'A13')]}]}]}
+        for region, data in ((False, self.data), (True, regional)):
+            with self.subTest(region=region):
+                prefix = '指导各校带领教师' if region else '引导教师'
+                report, mode, _ = final_advice.generate(data, None, region=region)
+                self.assertEqual(mode, 'fallback')
+                self.assertIn(prefix + '从真实问题中提出可用数据验证的问题、练习数据采集与分析、比较数据来源', report['literacy'])
+
+                model = Mock()
+                model._call_api.return_value = (
+                    '{"A11":{"actor":"教研组","verb":"研讨","action":"研讨课堂问题"}}\n'
+                    '{"A12":{"actor":"教研组","verb":"研讨","action":"研讨采集方法"}}')
+                with override_settings(LLM_ALLOW_NETWORK=True):
+                    report, mode, sources = final_advice.generate(data, model, region=region)
+                self.assertEqual((mode, sources), ('mixed', {'A11': 'ai', 'A12': 'ai', 'A13': 'fallback'}))
+                self.assertIn('由教研组研讨课堂问题、采集方法。', report['literacy'])
+                self.assertIn(prefix + '比较数据来源', report['literacy'])
+                prompt = model._call_api.call_args.args[0]
+                self.assertIn('若多项措施的动词一样就只用一次动词即可', prompt)
+                self.assertIn('提出区域层面可采取的改进措施' if region else '提出学校可采取的改进措施', prompt)
+
     def test_boundary_ties_missing_values_and_lowest_two(self):
         self.data['dimension_scores'].update(asset=1.5, technology=1.5, behavior=1.5)
         self.data['observation_scores'].update(E11=0, E12=None, E21=1.5, E22=1.5)

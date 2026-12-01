@@ -2,6 +2,7 @@
 import json
 import logging
 import re
+from itertools import groupby
 from pathlib import Path
 
 from django.conf import settings
@@ -9,7 +10,7 @@ from django.conf import settings
 from apps.assessments.maturity import MATURITY_LABELS, determine_maturity_level
 from .statistics import DIMENSIONS, REGIONAL_OBSERVATIONS, valid_score
 
-VERSIONS = ('20261120', '20261124', '20261126', '20261127', '20261128')
+VERSIONS = ('20261120', '20261124', '20261126', '20261127', '20261128', '20261129')
 SOURCE = Path(__file__).parent / 'prompts'
 logger = logging.getLogger(__name__)
 BANDS = {'leading': '非常优秀', 'mature': '较为优秀', 'growing': '比较良好', 'initial': '有待提升'}
@@ -81,6 +82,16 @@ def nov28_action(code, dimension, region):
     return ACTIONS[code]
 
 
+def shared_action_prefix(action, model_verb=None):
+    if (isinstance(model_verb, str) and re.fullmatch(r'[\u4e00-\u9fff]{1,8}', model_verb)
+            and action.startswith(model_verb) and len(model_verb) < len(action)):
+        return model_verb
+    # 素养措施还可共用引导对象，例如“引导教师识别风险、练习脱敏处理”。
+    prefixes = ('指导各校带领教师', '指导各校带领学生', '引导教师', '引导学生', '指导学校',
+                '梳理', '汇总', '组织', '开展', '建立', '核查')
+    return next((p for p in prefixes if action.startswith(p) and len(p) < len(action)), None)
+
+
 def enabled():
     return settings.REPORT_ADVICE_VERSION in VERSIONS
 
@@ -136,7 +147,7 @@ def summary_nov24(total, overall, region, *, version):
         intro = f'{subject}数据文化得分为{total:.2f}分，成熟度等级为{MATURITY_LABELS[grade]}。{actor}{STAGES[grade]}。'
     else:
         intro = f'{subject}暂无有效数据文化总分。'
-    limit_to_three = version in ('20261126', '20261127', '20261128')
+    limit_to_three = version >= '20261126'
     summary = intro + '其中，' + describe_nov24(overall, mark_uniform_low=limit_to_three)
     low = [row for row in overall if row[2] is not None and row[2] < 3]
     # 26 日按指标顺序选取；27 日优先最低分，同分沿用指标顺序。
@@ -146,7 +157,7 @@ def summary_nov24(total, overall, region, *, version):
         low = low[:3]
     if low:
         names = '、'.join(name for _, name, _ in low)
-        if version in ('20261127', '20261128') or (region and version == '20261126'):
+        if version >= '20261127' or (region and version == '20261126'):
             names += '等方面'
         if region:
             return summary + f'当前短板主要集中在{names}，区域教育管理部门可依托实践基础较好的学校，围绕薄弱维度开展分类指导、组织跨校研修，推动高水平学校发挥示范作用。'
@@ -204,23 +215,33 @@ def read_actions(response):
     return obj if isinstance(obj, dict) else {}
 
 
-def join_actor_actions(selected, actors, actions, *, separate_tasks=False):
+def join_actor_actions(selected, actors, actions, *, version, verbs):
     grouped = {}
     for code, _, _ in selected:
-        grouped.setdefault(actors[code], []).append(actions[code])
+        grouped.setdefault(actors[code], []).append(code)
     clauses = []
-    for actor, steps in grouped.items():
-        if separate_tasks:
+    for actor, codes in grouped.items():
+        steps = [actions[code] for code in codes]
+        if version == '20261129':
+            phrases = []
+            for verb, group in groupby(codes, key=verbs.get):
+                tasks = [actions[code] for code in group]
+                if verb and len(tasks) > 1:
+                    phrases.append(verb + '、'.join(task[len(verb):] for task in tasks))
+                else:
+                    phrases.extend(tasks)
+            phrase = '。'.join(phrases)
+        elif version == '20261128':
             phrase = '；'.join(steps)
         else:
             phrase = '，'.join(steps[:-1]) + '，并' + steps[-1] if len(steps) > 1 else steps[0]
         clauses.append(f'由{actor}{phrase}')
-    return '；'.join(clauses)
+    return ('。' if version == '20261129' else '；').join(clauses)
 
 
 def generate(data, llm, *, region=False):
     version = settings.REPORT_ADVICE_VERSION
-    actor_actions = version in ('20261126', '20261127', '20261128')
+    actor_actions = version in VERSIONS and version >= '20261126'
     revised = version == '20261124' or actor_actions
     scope = 'region' if region else 'school'
     subject = '该区域' if region else '该校'
@@ -245,12 +266,17 @@ def generate(data, llm, *, region=False):
         selections = {key: targets(rows, key == 'overall') for key, rows in groups.items()}
     actions = {}
     actors = {}
+    verbs = {}
     for selected in selections.values():
         for code, _, _ in selected:
-            if version == '20261128':
+            if actor_actions and version >= '20261128':
                 dimension = owners[code]
                 actors[code] = (REGION_ACTORS if region else SCHOOL_ACTORS)[dimension]
                 actions[code] = nov28_action(code, dimension, region)
+                if version == '20261129':
+                    if code in ('A15', 'A35'):
+                        actions[code] = actions[code].replace('辨识隐私风险并练习脱敏处理', '针对隐私风险练习脱敏处理')
+                    verbs[code] = shared_action_prefix(actions[code])
             elif actor_actions:
                 actors[code] = '区域教育管理部门' if region else SCHOOL_ACTORS[owners[code]]
                 actions[code] = ('指导参评学校' if region else '') + ACTIONS[code]
@@ -267,7 +293,7 @@ def generate(data, llm, *, region=False):
         }, ensure_ascii=False, default=str)
         if actor_actions:
             role = '区域教育管理部门或区域内的教研、技术支持机构' if region else '该校的校内部门或岗位'
-            if version in ('20261127', '20261128'):
+            if version >= '20261127':
                 role += '，如区域教师发展中心、教育行政部门' if region else '，如教务处、学科教研组、年级组'
             prompt += (f'\n本次报告的实施主体须为{role}。程序负责得分、判档、总评和段落衔接。'
                        '仅为选中的每个观测点编号返回一行 JSON，例如 '
@@ -275,6 +301,11 @@ def generate(data, llm, *, region=False):
                        'actor 仅填名称，不加“由”，同一主体使用一致的名称。action 从动词起笔，'
                        '结合对应观测点写具体场景中的措施，不重复主体、分值、表现或预期效果。'
                        '同一维度的正文约250字，措施用简明短句。')
+            if version == '20261129':
+                prompt += ('每条另附 verb 字段，填 action 开头可共用的动词，例如'
+                           '{"B11":{"actor":"校办","verb":"梳理","action":"梳理小组职责"}}。'
+                           '同一主体的相关措施共用动词时，各自补充能并列的具体任务，'
+                           '程序会合并相邻措施的相同动词。独立任务可分句，避免反复使用“并”。')
         else:
             prompt += ('\n程序负责按上述定稿拼接所有得分、表现、分段和专项计划。'
                    '为每个选中的编号单独输出一行JSON，每行只有一对键值，例如 {"E21":"由信息中心核验认证材料"}。'
@@ -303,6 +334,8 @@ def generate(data, llm, *, region=False):
                         sources[code] = 'ai'
                         if actor_actions:
                             actors[code] = actor
+                        if version == '20261129':
+                            verbs[code] = shared_action_prefix(content, parsed[code].get('verb'))
             failed = [code for code in sources if sources[code] == 'fallback']
             if failed:
                 logger.warning('定稿建议逐项采用本地文案，编号：%s', ', '.join(failed))
@@ -313,7 +346,7 @@ def generate(data, llm, *, region=False):
 
     def measures(selected):
         if actor_actions:
-            return join_actor_actions(selected, actors, actions, separate_tasks=version == '20261128')
+            return join_actor_actions(selected, actors, actions, version=version, verbs=verbs)
         return '，'.join(actions[code] for code, _, _ in selected)
 
     if revised:

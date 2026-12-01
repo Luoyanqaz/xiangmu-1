@@ -4,6 +4,7 @@
 import logging
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import IsAuthenticated
+from rest_framework.exceptions import ValidationError
 from rest_framework.response import Response
 from rest_framework import status
 from django.http import FileResponse, Http404
@@ -47,6 +48,8 @@ def generate_report(request, assessment_id):
             'assessment_id': assessment_id
         }, status=status.HTTP_200_OK)
         
+    except ValidationError:
+        raise
     except Assessment.DoesNotExist:
         return Response(
             {'error': '评估不存在'},
@@ -75,6 +78,8 @@ def get_report_data(request, assessment_id):
         # 权限检查
         if not can_access_report(request.user, assessment):
             return Response({'error': '无权限查看此评估报告'}, status=status.HTTP_403_FORBIDDEN)
+        if assessment.status == 'expired':
+            return Response({'error': '本轮到期未完成，没有评估报告'}, status=400)
         
         # 如果还没有计算得分，先计算得分
         scoring_service = None

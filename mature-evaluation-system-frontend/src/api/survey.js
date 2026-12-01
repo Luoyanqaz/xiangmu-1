@@ -7,10 +7,11 @@ import request from './request'
  * 获取某个评估的所有问卷实例
  * @param {number} assessmentId - 评估ID
  */
-export function getAssessmentSurveys(assessmentId) {
+export function getAssessmentSurveys(assessmentId, params) {
   return request({
     url: `/surveys/assessment/${assessmentId}/`,
-    method: 'get'
+    method: 'get',
+    params
   })
 }
 

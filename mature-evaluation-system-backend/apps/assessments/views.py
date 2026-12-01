@@ -20,8 +20,8 @@ from apps.regions.utils.generators import gen_unique_school_username, gen_strong
 from django.db import transaction
 from apps.schools.models import School
 import logging
-from apps.surveys.models import SurveyInstance
-from apps.surveys.quality import collection
+from apps.surveys.models import SurveyInstance, SurveyTemplate
+from apps.surveys.quality import COLLECTION_PERIOD, ROLES, collection, expired_sample_roles
 from .services.submission import submit_round
 from .scoring_service import  ScoringService
 
@@ -30,6 +30,13 @@ from ..accounts.models import User
 logger = logging.getLogger(__name__)
 
 ASSESSMENT_DURATION_HOURS = 120
+
+
+def new_round(school):
+    assessment = Assessment.objects.create(school=school)
+    for model in (InstitutionAssessment, BehaviorAssessment, AssetAssessment, TechnologyAssessment):
+        model.objects.create(assessment=assessment)
+    return assessment
 
 
 def finalize_expired_draft_assessments(queryset):
@@ -91,6 +98,8 @@ class AssessmentViewSet(viewsets.ModelViewSet):
                 status=403
             )
 
+        if assessment.status == 'expired':
+            return Response({'error': '本轮到期未完成，没有评估报告'}, status=400)
         # 聚合各模块数据
         institution, _ = InstitutionAssessment.objects.get_or_create(assessment=assessment)
         behavior, _ = BehaviorAssessment.objects.get_or_create(assessment=assessment)
@@ -227,17 +236,16 @@ class AssessmentViewSet(viewsets.ModelViewSet):
 
         return Assessment.objects.none()
 
+    @transaction.atomic
     def create(self, request, *args, **kwargs):
         """创建新评估 - 允许历史记录"""
         user = request.user
-        school = user.school
+        school = School.objects.select_for_update().get(pk=user.school.pk)
 
         # 创建新评估前先结算已超时草稿，避免旧草稿永久阻塞新一轮评估。
         finalize_expired_draft_assessments(Assessment.objects.filter(school=school))
 
-        # 核心逻辑：检查是否【当前】有正在填写的评估
-        # 只要状态不是 'completed'，就不允许开新的，必须把手头这份做完
-        ongoing = Assessment.objects.filter(school=school).exclude(status='completed').first()
+        ongoing = Assessment.objects.filter(school=school, status__in=('draft', 'collecting', 'analyzing')).first()
 
         if ongoing:
             if ongoing.status == 'draft':
@@ -247,17 +255,37 @@ class AssessmentViewSet(viewsets.ModelViewSet):
             else:
                 return Response({'error': '当前已有评估正在处理中，请完成后再发起新评估'}, status=400)
 
-        # 如果之前的都已完成（completed），则创建一份全新的记录
-        assessment = Assessment.objects.create(school=school, status='draft')
-
-        # 必须手动初始化子表，否则后面 save_xxx 会报错
-        InstitutionAssessment.objects.create(assessment=assessment)
-        BehaviorAssessment.objects.create(assessment=assessment)
-        AssetAssessment.objects.create(assessment=assessment)
-        TechnologyAssessment.objects.create(assessment=assessment)
+        assessment = new_round(school)
 
         serializer = self.get_serializer(assessment)
         return Response(serializer.data, status=status.HTTP_201_CREATED)
+
+    @action(detail=True, methods=['post'])
+    @transaction.atomic
+    def restart(self, request, pk=None):
+        school = get_object_or_404(School.objects.select_for_update(), user=request.user)
+        current = get_object_or_404(Assessment.objects.select_for_update(), pk=pk, school=school)
+        if current.status != 'draft':
+            return Response({'error': '本轮状态已更新，请刷新页面'}, status=409)
+        counts = collection(current)
+        instances = current.survey_instances.select_related('template')
+        if not expired_sample_roles(current, instances, counts):
+            return Response({'error': '仅当缺少有效答卷的问卷已经到期时才能重新发起'}, status=400)
+        templates = list(SurveyTemplate.objects.filter(survey_type__in=ROLES, is_active=True))
+        if len(templates) != len(ROLES):
+            return Response({'error': '新一轮问卷模板尚未就绪，请联系管理员。本轮仍保留为草稿。'}, status=409)
+
+        current.status = 'expired'
+        current.survey_snapshot = counts
+        current.save(update_fields=['status', 'survey_snapshot', 'updated_at'])
+        current.survey_instances.update(is_active=False)
+        fresh = new_round(school)
+        deadline = timezone.now() + COLLECTION_PERIOD
+        SurveyInstance.objects.bulk_create([
+            SurveyInstance(assessment=fresh, template=template, target_count=0, expired_at=deadline)
+            for template in templates
+        ])
+        return Response(self.get_serializer(fresh).data, status=201)
     
     @action(detail=False, methods=['get'])
     def admin_list(self, request):

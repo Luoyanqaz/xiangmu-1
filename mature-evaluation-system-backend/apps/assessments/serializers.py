@@ -4,7 +4,7 @@
 from rest_framework import serializers
 from .models import Assessment, InstitutionAssessment, BehaviorAssessment, AssetAssessment, TechnologyAssessment
 from apps.assessments.services.module_status import compute_module_status
-from apps.surveys.quality import collection
+from apps.surveys.quality import collection, sample_shortage
 
 
 class AssessmentSerializer(serializers.ModelSerializer):
@@ -18,13 +18,20 @@ class AssessmentSerializer(serializers.ModelSerializer):
     # 模块详细状态字段
     module_status = serializers.SerializerMethodField()
     survey_collection = serializers.SerializerMethodField()
+    survey_submission_message = serializers.SerializerMethodField()
 
     def get_survey_collection(self, obj):
-        return collection(obj)
+        if getattr(self, '_counted_round', None) is not obj:
+            self._survey_counts = collection(obj)
+            self._counted_round = obj
+        return self._survey_counts
+
+    def get_survey_submission_message(self, obj):
+        return sample_shortage(self.get_survey_collection(obj)) if obj.require_valid_surveys else ''
 
     def get_module_status(self, obj):
         # 假设 compute_module_status 返回类似 {'literacy': True, 'institution': False, ...}
-        return compute_module_status(obj)
+        return compute_module_status(obj, self.get_survey_collection(obj))
 
     def get_progress_rate(self, obj):
         """
@@ -47,10 +54,11 @@ class AssessmentSerializer(serializers.ModelSerializer):
             'asset_score', 'technology_score', 'total_score',
             'maturity_level', 'maturity_level_display', 'report_file',
             'started_at', 'completed_at', 'created_at', 'updated_at',
-            'module_status', 'progress_rate', 'survey_collection', 'check_survey_quality'
+            'module_status', 'progress_rate', 'survey_collection', 'check_survey_quality',
+            'require_valid_surveys', 'survey_submission_message',
         ]
         read_only_fields = [
-            'school', 'literacy_score', 'institution_score', 'behavior_score',
+            'school', 'status', 'literacy_score', 'institution_score', 'behavior_score',
             'asset_score', 'technology_score', 'total_score', 'maturity_level',
             'report_file', 'started_at', 'completed_at'
         ]

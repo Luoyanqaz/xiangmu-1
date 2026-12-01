@@ -10,7 +10,6 @@ from django.db import transaction
 from django.core import signing
 from django.db.models import F
 from django.utils import timezone
-from datetime import timedelta
 
 from .models import SurveyTemplate, SurveyQuestion, SurveyInstance, SurveyResponse
 from .serializers import (
@@ -41,6 +40,7 @@ class SurveyInstanceViewSet(viewsets.ModelViewSet):
             assessment__school__user=user
         ).select_related('template', 'assessment__school')
     
+    @transaction.atomic
     def create(self, request, *args, **kwargs):
         """创建问卷实例"""
         assessment_id = request.data.get('assessment_id')
@@ -52,7 +52,7 @@ class SurveyInstanceViewSet(viewsets.ModelViewSet):
             )
         
         # 验证评估记录
-        assessment = get_object_or_404(Assessment, id=assessment_id)
+        assessment = get_object_or_404(Assessment.objects.select_for_update(), id=assessment_id)
         
         # 验证权限：只能为自己学校的评估创建问卷
         if not request.user.is_admin_user():
@@ -62,6 +62,8 @@ class SurveyInstanceViewSet(viewsets.ModelViewSet):
                     status=status.HTTP_403_FORBIDDEN
                 )
         
+        if assessment.status == 'expired':
+            return Response({'error': '本轮到期未完成，问卷已关闭'}, status=400)
         # 获取问卷模板
         template = get_object_or_404(SurveyTemplate, survey_type=survey_type, is_active=True)
         
@@ -78,7 +80,7 @@ class SurveyInstanceViewSet(viewsets.ModelViewSet):
         
         # 计算截止时间：学校用户创建时间 + 120小时
         school_user = assessment.school.user
-        expired_at = timezone.now() + timedelta(hours=120)
+        expired_at = timezone.now() + quality.COLLECTION_PERIOD
         
         # 创建问卷实例（不需要设置目标数量）
         instance = SurveyInstance.objects.create(
@@ -264,8 +266,11 @@ def get_assessment_surveys(request, assessment_id):
                 status=status.HTTP_403_FORBIDDEN
             )
     
-    instances = SurveyInstance.objects.filter(assessment=assessment).select_related('template')
+    instances = assessment.survey_instances.select_related('template', 'assessment')
     serializer = SurveyInstanceSerializer(instances, many=True)
+    if request.query_params.get('with_restart_status') == '1':
+        return Response({'instances': serializer.data, 'expired_sample_roles':
+                         quality.expired_sample_roles(assessment, instances, quality.collection(assessment))})
     
     return Response(serializer.data)
 
@@ -291,10 +296,13 @@ def publish_literacy_surveys(request, assessment_id):
     # 两类问卷
     survey_types = ['teacher', 'student']
 
-    expired_at = timezone.now() + timedelta(hours=120)
+    expired_at = timezone.now() + quality.COLLECTION_PERIOD
 
     instances = {}
     with transaction.atomic():
+        assessment = Assessment.objects.select_for_update().get(pk=assessment.pk)
+        if assessment.status == 'expired':
+            return Response({'error': '本轮到期未完成，问卷已关闭'}, status=400)
         for s_type in survey_types:
             template = get_object_or_404(SurveyTemplate, survey_type=s_type, is_active=True)
 

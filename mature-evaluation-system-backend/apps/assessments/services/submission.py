@@ -1,7 +1,8 @@
 from django.db import transaction
+from rest_framework.exceptions import ValidationError
 
 from apps.assessments.models import Assessment
-from apps.surveys.quality import collection
+from apps.surveys.quality import collection, sample_shortage
 
 
 def submit_round(assessment, task):
@@ -10,7 +11,12 @@ def submit_round(assessment, task):
         current = Assessment.objects.select_for_update().get(pk=assessment.pk)
         if current.status != 'draft':
             return None
-        current.survey_snapshot = collection(current)
+        counts = collection(current)
+        if current.require_valid_surveys:
+            reason = sample_shortage(counts)
+            if reason:
+                raise ValidationError({'error': reason})
+        current.survey_snapshot = counts
         current.status = 'collecting'
         current.save(update_fields=['survey_snapshot', 'status', 'updated_at'])
     try:

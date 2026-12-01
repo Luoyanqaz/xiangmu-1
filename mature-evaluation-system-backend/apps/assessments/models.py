@@ -13,6 +13,7 @@ class Assessment(models.Model):
         ('collecting', '数据收集中'),
         ('analyzing', '分析中'),
         ('completed', '已完成'),
+        ('expired', '到期未完成'),
     ]
     
     MATURITY_LEVEL_CHOICES = [
@@ -43,6 +44,7 @@ class Assessment(models.Model):
     ai_suggestions = models.JSONField('AI评估建议', default=dict, blank=True)
     score_details = models.JSONField('评分明细快照', default=dict, blank=True)
     check_survey_quality = models.BooleanField('按有效答卷评分', default=True, editable=False)
+    require_valid_surveys = models.BooleanField('提交时教师和学生均须有有效答卷', default=True, editable=False)
     survey_snapshot = models.JSONField('提交时问卷回收情况', null=True, editable=False)
     
     started_at = models.DateTimeField('开始时间', auto_now_add=True)

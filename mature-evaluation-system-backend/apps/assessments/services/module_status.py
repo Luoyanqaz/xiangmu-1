@@ -1,6 +1,7 @@
 from typing import Any, Dict, List, Tuple
 
 from apps.surveys.models import SurveyResponse
+from apps.surveys.quality import collection, sample_shortage
 
 
 def _is_blank(val: Any) -> bool:
@@ -36,7 +37,7 @@ def _require(instance: Any, fields: List[str]) -> Tuple[bool, List[str]]:
     return len(missing) == 0, missing
 
 
-def compute_module_status(assessment) -> Dict[str, bool]:
+def compute_module_status(assessment, survey_counts=None) -> Dict[str, bool]:
     """
     新版模块完成状态判断。
 
@@ -57,7 +58,9 @@ def compute_module_status(assessment) -> Dict[str, bool]:
     # -------------------------
     # A) 数据素养：新版仅教师、学生问卷
     # -------------------------
-    if assessment.check_survey_quality:
+    if assessment.require_valid_surveys:
+        literacy_ok = not sample_shortage(survey_counts or collection(assessment))
+    elif assessment.check_survey_quality:
         roles = assessment.survey_instances.values_list('template__survey_type', flat=True)
         literacy_ok = assessment.survey_snapshot is not None or {'teacher', 'student'}.issubset(roles)
     else:
