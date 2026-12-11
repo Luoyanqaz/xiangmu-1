@@ -2,6 +2,7 @@
   <div class="schools-container">
     <div class="page-header">
       <h2 class="page-title">区校账户管理</h2>
+      <AccountMailDialog />
       <el-button @click="loadSchools" :icon="Refresh">
         刷新
       </el-button>
@@ -185,6 +186,7 @@
 </template>
 
 <script setup>
+import AccountMailDialog from '@/components/AccountMailDialog.vue'
 import { ref, reactive, onMounted } from 'vue'
 import { Refresh, Download } from '@element-plus/icons-vue'
 import { getSchools, deleteSchool, deleteRegionAdmin } from '@/api/admin'

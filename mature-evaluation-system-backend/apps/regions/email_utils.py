@@ -1,13 +1,24 @@
-# apps/regions/email_utils.py
-import os
+"""学校账号通知按次留痕。仅在提交邮件前重试临时连接错误。"""
+import logging
+import smtplib
+import socket
+import time
+from contextlib import closing
 
 from django.conf import settings
-from django.core.mail import send_mail
+from django.core import mail
 
-def send_school_account_email(*, school_name: str, to_email: str, username: str, password: str) -> bool:
-    try:
-        subject = "【中小学数据文化成熟度评估监测系统】账号创建通知"
-        message = f"""尊敬的 {school_name} 用户：
+from apps.schools.models import AccountMailLog
+
+logger = logging.getLogger(__name__)
+
+
+def school_message(school):
+    school_name = school.name
+    username = school.user.username
+    password = school.access_code
+    subject = "【中小学数据文化成熟度评估监测系统】账号创建通知"
+    message = f"""尊敬的 {school_name} 用户：
 
 您好！
 
@@ -23,20 +34,88 @@ def send_school_account_email(*, school_name: str, to_email: str, username: str,
 此邮件由系统自动发送，请勿回复
 ======================================================
 """
-        # ✅ 关键1：测试阶段先 fail_silently=False，这样才能看到错误原因
-        sent_count = send_mail(
-            subject=subject,
-            message=message,
-            from_email=(settings.DEFAULT_FROM_EMAIL or settings.EMAIL_HOST_USER),
-            recipient_list=[to_email],
-            fail_silently=False,
-        )
-        ok = (sent_count == 1)
-        print(f"[mail] sent_count={sent_count} ok={ok} to={to_email}")
-        return ok
-    except Exception as e:
-        # ✅ 关键2：失败要打印原因（线上可换 logger）
-        import traceback
-        print(f"[mail] 错误详情: {str(e)}")
-        traceback.print_exc()
-        return False
+    return subject, message
+
+
+def error_label(exc):
+    code = getattr(exc, 'smtp_code', None)
+    if isinstance(exc, smtplib.SMTPRecipientsRefused) and exc.recipients:
+        code = next(iter(exc.recipients.values()))[0]
+    return type(exc).__name__ + (f' (SMTP {code})' if isinstance(code, int) else '')
+
+
+class AccountMailSession:
+    def __init__(self):
+        self.backend = None
+        self.blocked = ''
+
+    def close(self):
+        if self.backend is not None:
+            try:
+                self.backend.close()
+            except OSError:
+                pass
+            finally:
+                self.backend = None
+
+    def connect(self):
+        if self.backend is not None:
+            return
+        for attempt in range(3):
+            try:
+                self.backend = mail.get_connection(timeout=5, fail_silently=False)
+                self.backend.open()
+                return
+            except OSError as exc:
+                self.close()
+                if isinstance(exc, smtplib.SMTPResponseException):
+                    temporary = 400 <= exc.smtp_code < 500
+                else:
+                    temporary = isinstance(exc, (ConnectionError, TimeoutError, smtplib.SMTPServerDisconnected))
+                    if isinstance(exc, socket.gaierror):
+                        temporary = exc.errno == socket.EAI_AGAIN
+                if not temporary or attempt == 2:
+                    raise
+                time.sleep(2 ** attempt)
+
+    def deliver(self, log, subject, message):
+        state = 'failed'
+        reason = ('本批次已暂停，未尝试发送。' + self.blocked) if self.blocked else ''
+        if not reason:
+            try:
+                self.connect()
+            except Exception as exc:
+                self.blocked = reason = '连接或认证失败：' + error_label(exc)
+            else:
+                try:
+                    if settings.EMAIL_BACKEND in (
+                        'django.core.mail.backends.console.EmailBackend',
+                        'django.core.mail.backends.dummy.EmailBackend',
+                        'django.core.mail.backends.filebased.EmailBackend',
+                    ):
+                        reason = '当前邮件后端仅用于本地测试'
+                    elif mail.send_mail(subject, message, settings.DEFAULT_FROM_EMAIL,
+                                        [log.recipient], connection=self.backend, fail_silently=False) == 1:
+                        state = 'accepted'
+                    else:
+                        reason = '邮件后端返回 0'
+                except (smtplib.SMTPResponseException, smtplib.SMTPRecipientsRefused) as exc:
+                    reason = '邮件被拒绝：' + error_label(exc)
+                    self.close()
+                except Exception as exc:
+                    state, reason = 'unknown', '发送中断，需核对投递结果：' + error_label(exc)
+                    self.close()
+        log.status, log.reason = state, reason
+        log.save(update_fields=['status', 'reason'])
+        logger.info('学校账号邮件 log_id=%s school_id=%s status=%s reason=%s',
+                    log.pk, log.school_id, state, reason)
+        return state == 'accepted'
+
+
+def notify_school(school, operation, session=None, content=None):
+    log = AccountMailLog.objects.create(school=school, operation=operation, recipient=school.contact_email)
+    subject, message = content or school_message(school)
+    if session is not None:
+        return session.deliver(log, subject, message)
+    with closing(AccountMailSession()) as session:
+        return session.deliver(log, subject, message)

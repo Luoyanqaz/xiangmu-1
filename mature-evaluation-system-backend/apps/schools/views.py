@@ -21,6 +21,8 @@ from utils.response import APIResponse
 from utils.generators import generate_username, generate_strong_password
 from apps.accounts.models import User
 from .tasks import send_account_approval_email
+from contextlib import closing
+from apps.regions.email_utils import AccountMailSession, notify_school
 from django.core.mail import send_mail
 from django.http import JsonResponse
 from django.views.decorators.csrf import csrf_exempt
@@ -486,7 +488,7 @@ def approve_application(request, application_id):
 
             if target_role == 'school':
                 # 如果是学校申请，创建学校档案
-                School.objects.create(
+                school = School.objects.create(
                     user=user,
                     name=application.school_name,
                     school_type=application.school_type,
@@ -517,6 +519,7 @@ def approve_application(request, application_id):
             application.save()
             
             # 发送邮件（同步方式，避免Celery配置问题）
+            email_sent = False
             try:
                 from django.core.mail import send_mail
                 from django.conf import settings
@@ -554,13 +557,11 @@ def approve_application(request, application_id):
 
 ======================================================"""
                 
-                send_mail(
-                    subject=subject,
-                    message=message,
-                    from_email=settings.EMAIL_HOST_USER,
-                    recipient_list=[application.contact_email],
-                    fail_silently=True,  # 邮件发送失败不影响审批
-                )
+                if target_role == 'school':
+                    email_sent = notify_school(school, '平台审批', content=(subject, message))
+                else:
+                    email_sent = bool(send_mail(subject, message, settings.EMAIL_HOST_USER,
+                                                [application.contact_email], fail_silently=True))
             except Exception as e:
                 print(f'邮件发送失败: {str(e)}')
             
@@ -576,7 +577,7 @@ def approve_application(request, application_id):
 
             return APIResponse.success(
                 data={'username': username, 'role': target_role},
-                message='审批成功，账号信息已发送'
+                message='审批成功，账号信息已提交邮件服务' if email_sent else '审批成功，请核查账号邮件发送情况'
             )
             
     except Exception as e:
@@ -788,6 +789,11 @@ def import_schools(request):
     if len(rows) > 100:
         rows = rows[:100]
 
+    with closing(AccountMailSession()) as session:
+        return _import_school_rows(rows, session)
+
+
+def _import_school_rows(rows, session):
     report = {
         'total': len(rows),
         'created': 0,
@@ -1044,18 +1050,7 @@ def import_schools(request):
 
 ======================================================"""
 
-            email_sent = False
-            try:
-                send_mail(
-                    subject,
-                    message,
-                    settings.EMAIL_HOST_USER,
-                    [contact_email],
-                    fail_silently=True
-                )
-                email_sent = True
-            except Exception:
-                email_sent = False
+            email_sent = notify_school(school, '平台导入', session, (subject, message))
 
             report['created'] += 1
             report['details'].append({

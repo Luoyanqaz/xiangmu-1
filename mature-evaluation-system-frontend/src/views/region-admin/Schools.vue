@@ -20,6 +20,7 @@
 
 
           <div class="import-actions">
+            <AccountMailDialog />
             <el-button @click="downloadTemplate">下载导入模板</el-button>
             <el-button type="primary" @click="goCreateOne">
               创建单个学校账号
@@ -337,6 +338,7 @@
 </template>
 
 <script setup>
+import AccountMailDialog from '@/components/AccountMailDialog.vue'
 import { onMounted, reactive, ref, computed } from "vue";
 import { useRouter } from "vue-router";
 import { ElMessage, ElMessageBox } from "element-plus";
@@ -1259,7 +1261,7 @@ async function startImport() {
         return {
           ...row,
           __status: "created",
-          __reason: `已创建，用户名：${detail.username || row.username}`,
+          __reason: `已创建，用户名：${detail.username || row.username}；${detail.email_sent ? '已提交邮件服务' : '请核查账号邮件记录'}`,
         }
       }
 

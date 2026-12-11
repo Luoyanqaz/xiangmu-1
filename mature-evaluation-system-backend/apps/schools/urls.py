@@ -4,9 +4,12 @@ URL configuration for schools app
 from django.urls import path, include
 from rest_framework.routers import DefaultRouter
 from . import views
+from . import account_mail_views
 from .views import send_contact_email,submit_collaboration
 
 urlpatterns = [
+    path('account-mail/', account_mail_views.mail_list),
+    path('account-mail/<int:school_id>/', account_mail_views.school_mail),
     # 账号申请 - 公开接口
     path('application/submit/', views.create_application, name='create_application'),
     path('application/<int:application_id>/status/', views.get_application_status, name='get_application_status'),

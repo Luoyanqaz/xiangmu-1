@@ -6,6 +6,15 @@ from django.conf import settings
 from apps.regions.models import Region
 
 
+class AccountMailLog(models.Model):
+    school = models.ForeignKey('School', on_delete=models.CASCADE, related_name='account_mail_logs')
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+    operation = models.CharField(max_length=40)
+    recipient = models.EmailField()
+    status = models.CharField(max_length=16, default='pending', db_index=True)
+    reason = models.CharField(max_length=180, blank=True)
+
+
 class School(models.Model):
     """学校模型"""
     

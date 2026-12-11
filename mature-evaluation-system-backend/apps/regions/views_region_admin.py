@@ -33,7 +33,8 @@ from .serializers_region_admin import (
 from .serializers_create_school import RegionAdminCreateSchoolSerializer
 
 from utils.response import APIResponse
-from .email_utils import send_school_account_email
+from contextlib import closing
+from .email_utils import AccountMailSession, notify_school
 
 from .utils.generators import USERNAME_RE, gen_unique_school_username, gen_strong_password
 
@@ -44,25 +45,6 @@ def ok(data=None, message="success"):
 
 def bad(message="bad request", code=http_status.HTTP_400_BAD_REQUEST):
     return Response({"success": False, "message": message}, status=code)
-
-
-def try_send_account_email(*, school_name: str, to_email: str, username: str, password: str, log_prefix: str):
-    """
-    邮件发送失败不影响主流程：返回 True/False
-    """
-    try:
-        sent = send_school_account_email(
-            school_name=school_name,
-            to_email=to_email,
-            username=username,
-            password=password,
-        )
-        if not sent:
-            print(f"[{log_prefix}] 邮件发送失败: to={to_email}, school={school_name}")
-        return bool(sent)
-    except Exception as e:
-        print(f"[{log_prefix}] 邮件发送异常: to={to_email}, school={school_name}, err={e}")
-        return False
 
 
 class RegionAdminBaseAPIView(APIView):
@@ -394,15 +376,9 @@ class RegionAdminApplicationApproveView(RegionAdminBaseAPIView):
                 app.save(update_fields=["status", "reviewed_by", "reviewed_at"])
 
             #  邮件放在 atomic 外也行：失败不影响审批；但你要“账号邮件里包含密码”，必须保留 password
-            email_sent = try_send_account_email(
-                school_name=school.name,
-                to_email=app.contact_email,
-                username=username,
-                password=password,
-                log_prefix="RegionAdminApplicationApproveView",
-            )
+            email_sent = notify_school(school, '区域审批')
 
-            msg = "审批成功" if email_sent else "审批成功（账号邮件发送失败，请手动告知学校账号信息）"
+            msg = "审批成功" if email_sent else "审批成功，请在账号邮件记录中核查发送结果"
             return ok({"school_id": school.id, "username": username}, msg)
 
         except Exception as e:
@@ -663,15 +639,9 @@ class RegionAdminCreateSchoolView(RegionAdminBaseAPIView):
             access_code=access_code
         )
 
-        email_sent = try_send_account_email(
-            school_name=school.name,
-            to_email=contact_email,
-            username=user.username,
-            password=password,
-            log_prefix="RegionAdminCreateSchoolView",
-        )
+        email_sent = notify_school(school, '区域创建')
 
-        msg = "创建成功" if email_sent else "创建成功（账号邮件发送失败，请手动告知学校账号信息）"
+        msg = "创建成功" if email_sent else "创建成功，请在账号邮件记录中核查发送结果"
 
         return ok(
             {"school_id": school.id, "username": user.username, "email": contact_email},
@@ -886,6 +856,10 @@ class RegionAdminSchoolImportView(RegionAdminBaseAPIView):
         if len(rows) > 100:
             rows = rows[:100]
 
+        with closing(AccountMailSession()) as session:
+            return self.import_rows(region, rows, session)
+
+    def import_rows(self, region, rows, session):
         report = {
             "total": len(rows),
             "created": 0,
@@ -1061,13 +1035,7 @@ class RegionAdminSchoolImportView(RegionAdminBaseAPIView):
 
                 report["created"] += 1
 
-                email_sent = try_send_account_email(
-                    school_name=school.name,
-                    to_email=contact_email,
-                    username=username,
-                    password=password,
-                    log_prefix="RegionAdminSchoolImportView",
-                )
+                email_sent = notify_school(school, '区域导入', session)
 
                 # 这里把 password 返回给前端用于导入后展示（如果你不想回传可删掉 password）
                 report["details"].append({
