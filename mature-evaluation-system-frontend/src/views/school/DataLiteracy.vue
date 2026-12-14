@@ -458,7 +458,8 @@ const copyLink = async (url) => {
 const formatExpiredTime = (dateStr) => {
   if (!dateStr) return '无限期'
   const date = new Date(dateStr)
-  return date.toLocaleDateString('zh-CN', { 
+  return date.toLocaleString('zh-CN', {
+    timeZone: 'Asia/Shanghai', hour: '2-digit', minute: '2-digit', hour12: false,
     year: 'numeric', 
     month: '2-digit', 
     day: '2-digit' 

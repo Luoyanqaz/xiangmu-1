@@ -1,5 +1,9 @@
+from datetime import timedelta
+from importlib import import_module
 from unittest.mock import Mock, patch
 
+from django.apps import apps
+from django.db import connection
 from django.test import TestCase
 from django.urls import reverse
 from django.utils import timezone
@@ -49,6 +53,83 @@ class SurveyQualityTests(TestCase):
     def use_previous_submission_rule(self):
         self.round.require_valid_surveys = False
         self.round.save(update_fields=['require_valid_surveys'])
+
+    def test_new_links_have_independent_eight_day_deadlines(self):
+        api = APIClient()
+        api.force_authenticate(self.school.user)
+        assessment = Assessment.objects.create(school=self.school)
+        start = timezone.now()
+        payload = {'assessment_id': assessment.pk, 'survey_type': 'teacher'}
+        with patch.object(timezone, 'now', return_value=start):
+            result = api.post(reverse('survey-instance-list'), payload)
+            self.assertEqual(result.status_code, 201, result.data)
+        teacher = assessment.survey_instances.get()
+        self.assertEqual(teacher.expired_at, start + timedelta(hours=192))
+        original = teacher.uuid
+        with patch.object(timezone, 'now', return_value=start + timedelta(days=1)), patch(
+                'apps.surveys.views.generate_qrcode_and_save', return_value='test.png'):
+            self.assertEqual(api.post(reverse('survey-instance-list'), payload).status_code, 200)
+            self.assertEqual(api.get(f'/api/surveys/assessments/{assessment.pk}/literacy/publish/').status_code, 200)
+            self.assertEqual(api.post(reverse('survey-instance-regenerate-link', args=[teacher.pk])).status_code, 200)
+        teacher.refresh_from_db()
+        self.assertNotEqual(teacher.uuid, original)
+        self.assertEqual(teacher.expired_at, start + timedelta(days=8))
+        student = assessment.survey_instances.get(template__survey_type='student')
+        self.assertEqual(student.expired_at, start + timedelta(days=9))
+
+    def test_extend_open_links_once_and_keep_answers_until_new_deadline(self):
+        migrate = import_module('apps.surveys.migrations.0004_extend_active_surveys').extend_active_surveys
+        now = timezone.now()
+        start = now - timedelta(days=3)
+        teacher = self.instances['teacher']
+        old_uuid = teacher.uuid
+        self.answer('teacher', '不符合', 2500)
+        self.answer('teacher', '符合', 2500)
+        answers = list(teacher.responses.values())
+        for offset, instance in enumerate(self.instances.values()):
+            issued = start + timedelta(hours=offset)
+            SurveyInstance.objects.filter(pk=instance.pk).update(
+                created_at=issued + timedelta(milliseconds=5), expired_at=issued + timedelta(days=5))
+        for _ in range(2):
+            migrate(apps, Mock(connection=connection))
+        teacher.refresh_from_db()
+        self.assertEqual(teacher.uuid, old_uuid)
+        self.assertEqual(teacher.collected_count, 2)
+        self.assertEqual(list(teacher.responses.values()), answers)
+        self.assertEqual(teacher.expired_at, start + timedelta(days=8))
+        self.assertEqual(self.round.survey_instances.get(template__survey_type='student').expired_at,
+                         start + timedelta(days=8, hours=1))
+        api = APIClient()
+        url = reverse('survey-public-get', args=[old_uuid])
+        with patch.object(timezone, 'now', return_value=start + timedelta(days=6)):
+            self.assertTrue(self.answer('teacher', '不符合', 2500).is_valid)
+            form = api.get(url).data
+        with patch.object(timezone, 'now', return_value=teacher.expired_at):
+            self.assertEqual(api.get(url).status_code, 400)
+            late = api.post(reverse('survey-public-submit', args=[old_uuid]), {
+                'attempt': form['attempt'], 'answers': {'q6': '符合', 'qattention': '不符合'},
+                'elapsed_ms': 3000}, format='json')
+            self.assertEqual(late.data['error'], '问卷已过期')
+        self.assertEqual(collection(self.round)['teacher'], {'received': 3, 'valid': 2})
+
+    def test_extension_skips_closed_legacy_and_nonstandard_deadlines(self):
+        migrate = import_module('apps.surveys.migrations.0004_extend_active_surveys').extend_active_surveys
+        now = timezone.now()
+        for status, quality, active, age, hours in [
+            ('draft', True, True, 120, 120), ('draft', True, True, 121, 120),
+            ('draft', True, False, 1, 120), ('draft', False, True, 1, 120),
+            ('draft', True, True, 1, 192), ('draft', True, True, 1, 48),
+            *[(state, True, True, 1, 120) for state in ('collecting', 'analyzing', 'completed', 'expired')],
+        ]:
+            assessment = Assessment.objects.create(school=self.school, status=status, check_survey_quality=quality)
+            start = now - timedelta(hours=age)
+            instance = SurveyInstance.objects.create(assessment=assessment, template=self.instances['teacher'].template,
+                                                     is_active=active, expired_at=start + timedelta(hours=hours))
+            SurveyInstance.objects.filter(pk=instance.pk).update(created_at=start)
+        before = list(SurveyInstance.objects.order_by('pk').values())
+        with patch.object(timezone, 'now', return_value=now):
+            migrate(apps, Mock(connection=connection))
+        self.assertEqual(list(SurveyInstance.objects.order_by('pk').values()), before)
 
     def test_previous_round_one_valid_group_filters_answers_and_freezes_counts(self):
         self.use_previous_submission_rule()
@@ -178,7 +259,9 @@ class SurveyQualityTests(TestCase):
         self.assertIsInstance(api.get(surveys).data, list)
         self.assertEqual(api.get(surveys, {'with_restart_status': 1}).data['expired_sample_roles'], ['student'])
         restart = reverse('assessment-restart', args=[self.round.pk])
-        result = api.post(restart)
+        restarted_at = timezone.now()
+        with patch.object(timezone, 'now', return_value=restarted_at):
+            result = api.post(restart)
         self.assertEqual(result.status_code, 201, result.data)
         fresh = Assessment.objects.get(pk=result.data['id'])
         self.round.refresh_from_db()
@@ -193,7 +276,7 @@ class SurveyQualityTests(TestCase):
         old_ids = {s.uuid for s in self.instances.values()}
         for instance in fresh.survey_instances.all():
             self.assertNotIn(instance.uuid, old_ids)
-            self.assertGreater(instance.expired_at, timezone.now())
+            self.assertEqual(instance.expired_at, restarted_at + timedelta(days=8))
             self.assertEqual(api.get(reverse('survey-public-get', args=[instance.uuid])).status_code, 200)
         for instance in self.instances.values():
             self.assertEqual(api.get(reverse('survey-public-get', args=[instance.uuid])).status_code, 404)

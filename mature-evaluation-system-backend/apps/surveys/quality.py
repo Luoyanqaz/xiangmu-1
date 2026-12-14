@@ -13,7 +13,7 @@ ROLES = ('teacher', 'student')
 ATTENTION = 'attention'
 SALT = 'surveys.displayed-questions.v1'
 MIN_MS_PER_QUESTION = 1250
-COLLECTION_PERIOD = timedelta(hours=120)
+COLLECTION_PERIOD = timedelta(hours=192)
 
 
 def scored_responses(instance, assessment):
@@ -75,7 +75,7 @@ def expired_sample_roles(assessment, instances, counts):
     open_roles = set()
     for instance in instances:
         role = instance.template.survey_type
-        if instance.expired_at and instance.expired_at < now:
+        if instance.expired_at and instance.expired_at <= now:
             expired.add(role)
         elif instance.is_active:
             open_roles.add(role)

@@ -143,7 +143,7 @@
           />
           
           <p class="module-description">
-            为全面评估本校师生数据素养等的发展水平，请将下方问卷链接转发给校内广大师生填写。问卷有效期为120小时，自链接生成起计时，到期将自动停止数据收集。
+            请将下方问卷链接转发给校内师生。教师、学生问卷各自从首次生成链接起有效 192 小时（8 天），重新生成链接不延长有效期。到期或学校提交评估后停止收集。
             <span v-if="requireValidSurveys">教师和学生各至少有 1 份有效答卷，才能提交本轮评估。</span>
           </p> 
 
@@ -194,7 +194,7 @@
                   <span v-if="teacherInstance.valid_count != null">有效 {{ teacherInstance.valid_count }} 份</span>
                 </div>
                 <div class="stat-item">
-                  <span class="stat-label">截止日期：</span>
+                  <span class="stat-label">截止时间：</span>
                   <el-tag type="warning">{{ formatExpiredTime(teacherInstance.expired_at) }}</el-tag>
                 </div>
                 <div v-if="isReadonly" class="stat-item">
@@ -243,7 +243,7 @@
                       <!-- 二维码下方提示文字 -->
                       <div class="qr-tip">
                         《教师调查问卷》<br />
-                        请在120小时内完成问卷填写！
+                        {{ surveyReminder(teacherInstance.expired_at) }}
                       </div>
                     </div>
                   </div>
@@ -302,7 +302,7 @@
                   <span v-if="studentInstance.valid_count != null">有效 {{ studentInstance.valid_count }} 份</span>
                 </div>
                 <div class="stat-item">
-                  <span class="stat-label">截止日期：</span>
+                  <span class="stat-label">截止时间：</span>
                   <el-tag type="warning">{{ formatExpiredTime(studentInstance.expired_at) }}</el-tag>
                 </div>
                 <div v-if="isReadonly" class="stat-item">
@@ -354,7 +354,7 @@
                       <!-- 二维码下方提示文字 -->
                       <div class="qr-tip">
                         《学生调查问卷》<br />
-                        请在120小时内完成问卷填写！
+                        {{ surveyReminder(studentInstance.expired_at) }}
                       </div>
                     </div>
                   </div>
@@ -826,14 +826,6 @@ const refreshModuleDone = async () => {
   moduleDone.asset = calcAssetDone(asset)
   moduleDone.technology = calcTechnologyDone(technology)
 }
-const isAssessmentExpired = (assessmentData) => {
-  if (!assessmentData?.created_at) return false
-
-  const startTime = new Date(assessmentData.created_at).getTime()
-  const expireTime = startTime + 120 * 60 * 60 * 1000
-
-  return Date.now() > expireTime
-}
 
 // 只读模式（非草稿状态都是只读）
 const isReadonly = computed(() => assessmentStatus.value !== 'draft')
@@ -870,7 +862,19 @@ const studentShareUrl = computed(() => {
 const teacherQrUrl = ref('')
 const studentQrUrl = ref('')
 
-const generateQr = async (url, title) => {
+function formatExpiredTime(dateStr) {
+  if (!dateStr) return '无限期'
+  return new Date(dateStr).toLocaleString('zh-CN', {
+    timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', hour12: false
+  })
+}
+
+function surveyReminder(deadline) {
+  return deadline ? `请于 ${formatExpiredTime(deadline)} 前提交` : '请尽快完成问卷填写'
+}
+
+const generateQr = async (url, title, deadline) => {
   if (!url) return ''
   try {
     const rawQrDataUrl = await QRCode.toDataURL(url, {
@@ -941,7 +945,7 @@ const generateQr = async (url, title) => {
         ctx.font = `bold 44px "Microsoft YaHei", sans-serif`
         // 动态计算 Y 坐标，确保在标题下方合适位置
         const reminderY = textStartY + (titleLines.length * 60) + 30
-        ctx.fillText('请在120小时内完成问卷填写！', w / 2, reminderY)
+        ctx.fillText(surveyReminder(deadline), w / 2, reminderY, w - 60)
 
         resolve(canvas.toDataURL('image/png', 1.0))
       }
@@ -969,12 +973,12 @@ const splitTextIntoLines = (ctx, text, maxWidth) => {
   return lines.slice(0, 2)
 }
 
-watch(teacherShareUrl, async (url) => {
-  if (url) teacherQrUrl.value = await generateQr(url, '教师调查问卷')
+watch([teacherShareUrl, () => teacherInstance.value?.expired_at], async ([url, deadline]) => {
+  teacherQrUrl.value = await generateQr(url, '教师调查问卷', deadline)
 }, { immediate: true })
 
-watch(studentShareUrl, async (url) => {
-  if (url) studentQrUrl.value = await generateQr(url, '学生调查问卷')
+watch([studentShareUrl, () => studentInstance.value?.expired_at], async ([url, deadline]) => {
+  studentQrUrl.value = await generateQr(url, '学生调查问卷', deadline)
 }, { immediate: true })
 
 
@@ -1209,16 +1213,6 @@ const copyLink = async (url) => {
   }
 }
 
-// 格式化过期时间
-const formatExpiredTime = (dateStr) => {
-  if (!dateStr) return '无限期'
-  const date = new Date(dateStr)
-  return date.toLocaleDateString('zh-CN', { 
-    year: 'numeric', 
-    month: '2-digit', 
-    day: '2-digit' 
-  })
-}
 
 // 退出登录
 const handleLogout = () => {
@@ -1314,7 +1308,7 @@ const handleSubmitAssessment = async () => {
         以下问卷<b>既无回收数据也未到截止时间</b>：<br/>
         <b style="color: #f56c6c">${unreadyList.join('、')}</b>。<br/><br/>
         系统要求每类问卷至少有 <b>1 份</b>填答记录才能进行有效评估。<br/>
-        如果您无法获取填答数据，请等待<b>问卷过期（生成链接120小时后）</b>再尝试提交。<br/><br/>
+        如果您无法获取填答数据，请等待<b>问卷到达页面显示的截止时间</b>再尝试提交。<br/><br/>
         <small style="color: #909399;">若已填写，请点击页面上方“刷新”按钮更新数据状态。</small>
       </div>`,
       '无法提交：数据不足且未过期',

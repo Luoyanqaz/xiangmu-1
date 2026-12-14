@@ -78,8 +78,7 @@ class SurveyInstanceViewSet(viewsets.ModelViewSet):
             serializer = self.get_serializer(existing_instance)
             return Response(serializer.data, status=status.HTTP_200_OK)
         
-        # 计算截止时间：学校用户创建时间 + 120小时
-        school_user = assessment.school.user
+        # 每类问卷从首次生成链接时单独计时。
         expired_at = timezone.now() + quality.COLLECTION_PERIOD
         
         # 创建问卷实例（不需要设置目标数量）
@@ -153,7 +152,7 @@ def get_survey_by_uuid(request, uuid):
         return Response({'error': '本轮评估已提交，问卷已停止收集'}, status=403)
     
     # 检查是否过期
-    if instance.expired_at and timezone.now() > instance.expired_at:
+    if instance.expired_at and timezone.now() >= instance.expired_at:
         return Response(
             {'error': '问卷已过期'},
             status=status.HTTP_400_BAD_REQUEST
@@ -235,7 +234,7 @@ def submit_survey(request, uuid):
             answers = {key: value for key, value in answers.items() if key != 'q' + quality.ATTENTION} if valid else {}
         if assessment.status != 'draft':
             return Response({'error': '该评估已提交，无法继续提交问卷'}, status=403)
-        if instance.expired_at and timezone.now() > instance.expired_at:
+        if instance.expired_at and timezone.now() >= instance.expired_at:
             return Response({'error': '问卷已过期'}, status=400)
         response = SurveyResponse.objects.create(
             instance=instance,
