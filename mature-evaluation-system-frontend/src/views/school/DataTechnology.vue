@@ -218,7 +218,7 @@
             </template>
             <div class="inline-inputs">
               <span>已认定</span>
-              <el-input-number v-model="formData.security_certified_count" :min="0" :controls="false" />
+              <el-input-number v-model="formData.security_certified_count" :min="0" :precision="0" :controls="false" />
               <span>个</span>
             </div>
           </el-form-item>
@@ -454,11 +454,22 @@ const handleSave = async () => {
       body: JSON.stringify(formData.value)
     })
 
-    if (!response.ok) {
-      throw new Error('保存失败')
-    }
-
     const savedData = await response.json().catch(() => null)
+
+    if (!response.ok) {
+      let message = '保存失败'
+      if (savedData && typeof savedData === 'object') {
+        if (savedData.error || savedData.detail || savedData.message) {
+          message = savedData.error || savedData.detail || savedData.message
+        } else {
+          const firstError = Object.values(savedData).flat().find(Boolean)
+          if (firstError) {
+            message = `保存失败：${firstError}`
+          }
+        }
+      }
+      throw new Error(message)
+    }
 
     if (savedData && typeof savedData === 'object') {
       Object.assign(formData.value, savedData)

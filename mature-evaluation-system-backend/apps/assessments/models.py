@@ -429,9 +429,10 @@ class TechnologyAssessment(models.Model):
     ]
     
     SECURITY_RATIO_CHOICES = [
-        ('low', '低于40%'),
-        ('medium', '40%-80%'),
-        ('high', '高于80%'),
+        ('zero', '认定比例 = 0'),
+        ('low', '0＜认定比例≤40%'),
+        ('medium', '40%＜认定比例≤80%'),
+        ('high', '认定比例＞80%'),
     ]
 
     PLATFORM_BUILD_MODE_CHOICES = [
